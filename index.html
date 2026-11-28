@@ -1599,6 +1599,24 @@ function fillSizes() {
 }
 $('exFmt').addEventListener('change', fillSizes); fillSizes();
 let exCancel = false;
+function splitAnnexB(b) { // returns NAL units without start codes
+  const out = []; let i = 0, start = -1;
+  while (i + 2 < b.length) {
+    if (b[i] === 0 && b[i + 1] === 0 && b[i + 2] === 1) {
+      if (start >= 0) { let end = i; if (end > start && b[end - 1] === 0) end--; out.push(b.subarray(start, end)); }
+      i += 3; start = i;
+    } else i++;
+  }
+  if (start >= 0 && start < b.length) out.push(b.subarray(start));
+  return out.filter(n => n.length);
+}
+function makeAvcC(sps, pps) { // AVCDecoderConfigurationRecord
+  const r = new Uint8Array(11 + sps.length + pps.length); let o = 0;
+  r[o++] = 1; r[o++] = sps[1]; r[o++] = sps[2]; r[o++] = sps[3]; r[o++] = 0xff; r[o++] = 0xe1;
+  r[o++] = sps.length >> 8; r[o++] = sps.length & 255; r.set(sps, o); o += sps.length;
+  r[o++] = 1; r[o++] = pps.length >> 8; r[o++] = pps.length & 255; r.set(pps, o);
+  return r;
+}
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 function exStatus(frac, msg) { $('exBar').style.width = (frac * 100).toFixed(1) + '%'; $('exMsg').textContent = msg; }
 async function exportVideo() {
@@ -1622,14 +1640,37 @@ async function exportVideo() {
     if (fmt === 'mp4') {
       if (!('VideoEncoder' in window)) throw new Error('this browser has no built-in video encoder. Try GIF, or a newer Chrome, Edge, Safari 17+ or Firefox.');
       let cfg = null;
-      for (const codec of ['avc1.640028', 'avc1.4d0028', 'avc1.42002a', 'avc1.42001f']) {
-        const c = { codec, width: W, height: H, bitrate: Math.round(W * H * fps * 0.15), framerate: fps };
+      for (const codec of ['avc1.4d0028', 'avc1.42e02a', 'avc1.42e01f', 'avc1.42002a', 'avc1.42001f', 'avc1.640028']) {
+        const c = { codec, width: W, height: H, bitrate: Math.round(W * H * fps * 0.15), framerate: fps, avc: { format: 'annexb' } };
         try { if ((await VideoEncoder.isConfigSupported(c)).supported) { cfg = c; break; } } catch (e) {}
       }
       if (!cfg) throw new Error('H.264 at this size isn\'t supported here. Try a smaller width or GIF.');
       const muxer = new Mp4Muxer.Muxer({ target: new Mp4Muxer.ArrayBufferTarget(), video: { codec: 'avc', width: W, height: H }, fastStart: 'in-memory' });
       let encErr = null;
-      const enc = new VideoEncoder({ output: (chunk, meta) => muxer.addVideoChunk(chunk, meta), error: e => { encErr = e; } });
+      // Browsers differ in how they hand over the H.264 setup data (SPS/PPS): Chrome passes it separately,
+      // Firefox leaves it inside the stream. So take the stream in Annex B form, pull SPS/PPS out ourselves,
+      // and give the muxer length-prefixed samples plus a hand-built avcC record.
+      let avcC = null;
+      const onChunk = (chunk, meta) => {
+        const buf = new Uint8Array(chunk.byteLength); chunk.copyTo(buf);
+        const annexB = (buf[0] === 0 && buf[1] === 0 && (buf[2] === 1 || (buf[2] === 0 && buf[3] === 1)));
+        let sample;
+        if (annexB) {
+          const nals = splitAnnexB(buf), keep = [];
+          let sps = null, pps = null;
+          for (const nal of nals) { const type = nal[0] & 0x1f; if (type === 7) sps = nal; else if (type === 8) pps = nal; else if (type !== 9) keep.push(nal); }
+          if (!avcC && sps && pps) avcC = makeAvcC(sps, pps);
+          let len = 0; for (const n of keep) len += 4 + n.length;
+          sample = new Uint8Array(len); let o = 0;
+          for (const n of keep) { sample[o] = n.length >>> 24; sample[o + 1] = (n.length >>> 16) & 255; sample[o + 2] = (n.length >>> 8) & 255; sample[o + 3] = n.length & 255; sample.set(n, o + 4); o += 4 + n.length; }
+        } else {
+          sample = buf; // already length-prefixed; setup data came separately
+          if (!avcC && meta && meta.decoderConfig && meta.decoderConfig.description) avcC = new Uint8Array(meta.decoderConfig.description instanceof ArrayBuffer ? meta.decoderConfig.description : meta.decoderConfig.description.buffer);
+        }
+        if (!avcC) { encErr = new Error('the encoder gave no H.264 setup data'); return; }
+        muxer.addVideoChunkRaw(sample, chunk.type, chunk.timestamp, chunk.duration || Math.round(1e6 / fps), { decoderConfig: { codec: cfg.codec, codedWidth: W, codedHeight: H, description: avcC } });
+      };
+      const enc = new VideoEncoder({ output: (chunk, meta) => { try { onChunk(chunk, meta); } catch (e) { encErr = e; } }, error: e => { encErr = e; } });
       enc.configure(cfg);
       for (let i = 0; i < times.length; i++) {
         if (exCancel || encErr) break;
