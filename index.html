@@ -1641,17 +1641,19 @@ async function exportVideo() {
       if (!('VideoEncoder' in window)) throw new Error('this browser has no built-in video encoder. Try GIF, or a newer Chrome, Edge, Safari 17+ or Firefox.');
       let cfg = null;
       for (const codec of ['avc1.4d0028', 'avc1.42e02a', 'avc1.42e01f', 'avc1.42002a', 'avc1.42001f', 'avc1.640028']) {
-        const c = { codec, width: W, height: H, bitrate: Math.round(W * H * fps * 0.15), framerate: fps, avc: { format: 'annexb' } };
+        const c = { codec, width: W, height: H, bitrate: Math.round(W * H * fps * 0.15), framerate: fps, avc: { format: 'annexb' }, latencyMode: 'realtime' };
         try { if ((await VideoEncoder.isConfigSupported(c)).supported) { cfg = c; break; } } catch (e) {}
       }
       if (!cfg) throw new Error('H.264 at this size isn\'t supported here. Try a smaller width or GIF.');
-      const muxer = new Mp4Muxer.Muxer({ target: new Mp4Muxer.ArrayBufferTarget(), video: { codec: 'avc', width: W, height: H }, fastStart: 'in-memory' });
+      const muxer = new Mp4Muxer.Muxer({ target: new Mp4Muxer.ArrayBufferTarget(), video: { codec: 'avc', width: W, height: H }, fastStart: 'in-memory', firstTimestampBehavior: 'offset' });
       let encErr = null;
       // Browsers differ in how they hand over the H.264 setup data (SPS/PPS): Chrome passes it separately,
       // Firefox leaves it inside the stream. So take the stream in Annex B form, pull SPS/PPS out ourselves,
       // and give the muxer length-prefixed samples plus a hand-built avcC record.
-      let avcC = null;
+      let avcC = null, outIdx = 0;
+      const frameDur = Math.round(1e6 / fps);
       const onChunk = (chunk, meta) => {
+        if (outIdx === 0 && chunk.type !== 'key') return; // an MP4 must start on a full frame
         const buf = new Uint8Array(chunk.byteLength); chunk.copyTo(buf);
         const annexB = (buf[0] === 0 && buf[1] === 0 && (buf[2] === 1 || (buf[2] === 0 && buf[3] === 1)));
         let sample;
@@ -1668,7 +1670,9 @@ async function exportVideo() {
           if (!avcC && meta && meta.decoderConfig && meta.decoderConfig.description) avcC = new Uint8Array(meta.decoderConfig.description instanceof ArrayBuffer ? meta.decoderConfig.description : meta.decoderConfig.description.buffer);
         }
         if (!avcC) { encErr = new Error('the encoder gave no H.264 setup data'); return; }
-        muxer.addVideoChunkRaw(sample, chunk.type, chunk.timestamp, chunk.duration || Math.round(1e6 / fps), { decoderConfig: { codec: cfg.codec, codedWidth: W, codedHeight: H, description: avcC } });
+        // our own frame clock: browsers disagree on encoder output timestamps (Firefox's first one isn't 0)
+        muxer.addVideoChunkRaw(sample, chunk.type, outIdx * frameDur, frameDur, { decoderConfig: { codec: cfg.codec, codedWidth: W, codedHeight: H, description: avcC } });
+        outIdx++;
       };
       const enc = new VideoEncoder({ output: (chunk, meta) => { try { onChunk(chunk, meta); } catch (e) { encErr = e; } }, error: e => { encErr = e; } });
       enc.configure(cfg);
