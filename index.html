@@ -127,6 +127,7 @@ input[type=color]{width:44px;height:36px;border:1px solid var(--line);border-rad
           <select id="exFmt" aria-label="Format"><option value="mp4">MP4</option><option value="gif">GIF</option></select>
           <select id="exSpeed" aria-label="Speed"><option value="1">1×</option><option value="2">2×</option><option value="4" selected>4×</option><option value="8">8×</option></select>
           <select id="exSize" aria-label="Width"></select>
+          <select id="exQual" aria-label="Quality"><option value="0.25">Standard quality</option><option value="0.5" selected>High quality</option><option value="1">Maximum quality</option></select>
         </div>
         <label class="row" style="margin-top:8px"><input type="checkbox" id="exHold" checked><span class="note">Hold the finished picture for 2 s</span></label>
         <div class="row" style="margin-top:8px"><button id="exGo" class="play">Export</button><button id="exCancel" hidden>Cancel</button></div>
@@ -1594,8 +1595,9 @@ document.getElementById('barColor').addEventListener('input', e => { fit.bar = e
 const EX_SIZES = { mp4: [1080, 720, 480], gif: [480, 360, 240] }, EX_DEF = { mp4: 720, gif: 360 };
 function fillSizes() {
   const f = $('exFmt').value;
+  $('exQual').hidden = f !== 'mp4';
   $('exSize').innerHTML = EX_SIZES[f].map(w => `<option value="${w}"${w === EX_DEF[f] ? ' selected' : ''}>${w} px wide</option>`).join('');
-  $('exNote').textContent = f === 'mp4' ? 'Uses the current picture, fit and direction. MP4 uses your browser\'s built-in video encoder.' : 'Uses the current picture, fit and direction. GIF is slower, larger and limited to 256 colours.';
+  $('exNote').textContent = f === 'mp4' ? 'Uses the current picture, fit and direction. MP4 uses your browser\'s built-in video encoder. Higher quality keeps tumbling tiles sharp but makes bigger files.' : 'Uses the current picture, fit and direction. GIF is slower, larger and limited to 256 colours.';
 }
 $('exFmt').addEventListener('change', fillSizes); fillSizes();
 let exCancel = false;
@@ -1641,7 +1643,7 @@ async function exportVideo() {
       if (!('VideoEncoder' in window)) throw new Error('this browser has no built-in video encoder. Try GIF, or a newer Chrome, Edge, Safari 17+ or Firefox.');
       let cfg = null;
       for (const codec of ['avc1.4d0028', 'avc1.42e02a', 'avc1.42e01f', 'avc1.42002a', 'avc1.42001f', 'avc1.640028']) {
-        const c = { codec, width: W, height: H, bitrate: Math.round(W * H * fps * 0.15), framerate: fps, avc: { format: 'annexb' }, latencyMode: 'realtime' };
+        const c = { codec, width: W, height: H, bitrate: Math.round(W * H * fps * +$('exQual').value), bitrateMode: 'variable', framerate: fps, avc: { format: 'annexb' }, latencyMode: 'realtime' };
         try { if ((await VideoEncoder.isConfigSupported(c)).supported) { cfg = c; break; } } catch (e) {}
       }
       if (!cfg) throw new Error('H.264 at this size isn\'t supported here. Try a smaller width or GIF.');
