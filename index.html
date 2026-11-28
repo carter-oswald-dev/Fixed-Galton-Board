@@ -38,6 +38,12 @@ input[type=range]{width:100%;accent-color:var(--acc);height:44px}
 .target{display:flex;gap:14px;align-items:center}
 .target canvas{width:112px;height:auto;image-rendering:pixelated;border-radius:6px;border:1px solid var(--line);flex:none}
 .note{font-size:14px;color:var(--mute);margin:0}
+.seg{flex-wrap:wrap}
+.fitopt{margin-top:10px;display:grid;gap:8px}.fitopt[hidden]{display:none}
+#cropView{width:100%;max-width:340px;height:auto;border-radius:8px;border:1px solid var(--line);touch-action:none;cursor:grab;background:#111}
+.slider{display:flex;gap:10px;align-items:center}.slider input{flex:1}
+button.small{min-height:36px;padding:0 12px;font-size:14px}
+input[type=color]{width:44px;height:36px;border:1px solid var(--line);border-radius:8px;background:none;padding:2px}
 .stats{font-size:14px;color:var(--mute);font-variant-numeric:tabular-nums}
 .how{margin-top:28px;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px}
 .how div{border-top:2px solid var(--ink);padding-top:10px}
@@ -82,6 +88,27 @@ input[type=range]{width:100%;accent-color:var(--acc);height:44px}
         <div class="row" id="presets"></div>
         <div class="row" style="margin-top:8px">
           <label class="file">Upload image<input type="file" id="file" accept="image/*"></label>
+        </div>
+      </div>
+      <div>
+        <p class="lbl">Fit to the grid</p>
+        <div class="seg" role="group" aria-label="Fit mode" id="fitModes">
+          <button data-m="crop" aria-pressed="true">Crop centre</button>
+          <button data-m="custom" aria-pressed="false">Custom crop</button>
+          <button data-m="stretch" aria-pressed="false">Stretch</button>
+          <button data-m="fit" aria-pressed="false">Fit</button>
+        </div>
+        <div id="fitCustom" class="fitopt" hidden>
+          <canvas id="cropView" width="280" height="210" aria-label="Drag to move the crop"></canvas>
+          <label class="slider"><span class="note">Zoom</span><input type="range" id="zoom" min="1" max="6" step="0.01" value="1"></label>
+          <div class="row"><span class="note">Drag the frame to move it.</span><button id="cropReset" class="small">Reset</button></div>
+        </div>
+        <div id="fitStretch" class="fitopt" hidden>
+          <label class="slider"><span class="note">Stretch</span><input type="range" id="stretchAmt" min="0" max="100" value="100"><span class="note" id="stretchVal">100%</span></label>
+          <p class="note">0% crops to fit, 100% squeezes the whole image in. In between it does a bit of both.</p>
+        </div>
+        <div id="fitFit" class="fitopt" hidden>
+          <label class="row"><span class="note">Bar colour</span><input type="color" id="barColor" value="#000000"></label>
         </div>
       </div>
       <div class="target">
@@ -1304,15 +1331,66 @@ async function loadBake(key) {
   cache[key] = b; return b;
 }
 
+// ----- fitting the picture to the grid -----
+const fit = { mode: 'crop', zoom: 1, cx: 0.5, cy: 0.5, stretch: 1, bar: '#000000' };
+function baseCrop(iw, ih, ar) { let sw = iw, sh = iw / ar; if (sh > ih) { sh = ih; sw = ih * ar; } return [sw, sh]; }
+function cropRect(iw, ih, ar) { // custom crop in image pixels, kept inside the image
+  const [bw, bh] = baseCrop(iw, ih, ar), sw = bw / fit.zoom, sh = bh / fit.zoom;
+  const x = Math.max(0, Math.min(iw - sw, fit.cx * iw - sw / 2)), y = Math.max(0, Math.min(ih - sh, fit.cy * ih - sh / 2));
+  return [x, y, sw, sh];
+}
+function drawTarget(g, cols, rows) {
+  const ar = cols / rows, iw = img.width, ih = img.height;
+  g.clearRect(0, 0, cols, rows);
+  if (fit.mode === 'fit') {
+    g.fillStyle = fit.bar; g.fillRect(0, 0, cols, rows);
+    const k = Math.min(cols / iw, rows / ih), w = iw * k, h = ih * k;
+    g.drawImage(img, 0, 0, iw, ih, (cols - w) / 2, (rows - h) / 2, w, h);
+  } else if (fit.mode === 'stretch') {
+    // source aspect slides from the grid's (pure crop) to the image's own (pure stretch)
+    const a = Math.pow(iw / ih, fit.stretch) * Math.pow(ar, 1 - fit.stretch);
+    const [sw, sh] = baseCrop(iw, ih, a);
+    g.drawImage(img, (iw - sw) / 2, (ih - sh) / 2, sw, sh, 0, 0, cols, rows);
+  } else if (fit.mode === 'custom') {
+    const [x, y, sw, sh] = cropRect(iw, ih, ar);
+    g.drawImage(img, x, y, sw, sh, 0, 0, cols, rows);
+  } else {
+    const [sw, sh] = baseCrop(iw, ih, ar);
+    g.drawImage(img, (iw - sw) / 2, (ih - sh) / 2, sw, sh, 0, 0, cols, rows);
+  }
+}
+const cropView = document.getElementById('cropView'), cvx = cropView.getContext('2d');
+function drawCropView() {
+  if (!img || fit.mode !== 'custom' || !bake) return;
+  const iw = img.width, ih = img.height, ar = bake.s.cols / bake.s.rows;
+  const W = cropView.width = 560, H = cropView.height = Math.round(560 * Math.min(1.2, ih / iw));
+  const k = Math.min(W / iw, H / ih), ox = (W - iw * k) / 2, oy = (H - ih * k) / 2;
+  cvx.fillStyle = '#111'; cvx.fillRect(0, 0, W, H);
+  cvx.drawImage(img, ox, oy, iw * k, ih * k);
+  const [x, y, sw, sh] = cropRect(iw, ih, ar);
+  cvx.fillStyle = 'rgba(0,0,0,.55)';
+  cvx.beginPath(); cvx.rect(ox, oy, iw * k, ih * k); cvx.rect(ox + x * k, oy + y * k, sw * k, sh * k); cvx.fill('evenodd');
+  cvx.strokeStyle = '#ff6a2b'; cvx.lineWidth = 3; cvx.strokeRect(ox + x * k, oy + y * k, sw * k, sh * k);
+  cropView._map = { k, ox, oy };
+}
+let recolorQueued = false;
+function recolor() { if (recolorQueued) return; recolorQueued = true; requestAnimationFrame(() => { recolorQueued = false; assignColors(); drawCropView(); }); }
+function setFitMode(m) {
+  fit.mode = m;
+  for (const b of document.querySelectorAll('#fitModes button')) b.setAttribute('aria-pressed', b.dataset.m === m);
+  document.getElementById('fitCustom').hidden = m !== 'custom';
+  document.getElementById('fitStretch').hidden = m !== 'stretch';
+  document.getElementById('fitFit').hidden = m !== 'fit';
+  recolor();
+}
+function resetCrop() { fit.zoom = 1; fit.cx = 0.5; fit.cy = 0.5; document.getElementById('zoom').value = 1; }
+
 function assignColors() {
   if (!bake || !img) return;
   const { s, n, S, KX, KY } = bake, cols = s.cols, rows = s.rows;
   tg.width = cols; tg.height = rows;
   tctx.imageSmoothingEnabled = true; tctx.imageSmoothingQuality = 'high';
-  const ar = cols / rows, iw = img.width, ih = img.height;
-  let sw = iw, sh = iw / ar; if (sh > ih) { sh = ih; sw = ih * ar; }
-  tctx.clearRect(0, 0, cols, rows);
-  tctx.drawImage(img, (iw - sw) / 2, (ih - sh) / 2, sw, sh, 0, 0, cols, rows);
+  drawTarget(tctx, cols, rows);
   const px = tctx.getImageData(0, 0, cols, rows).data;
   const byCol = Array.from({ length: cols }, () => []);
   for (let i = 0; i < n; i++) {
@@ -1432,13 +1510,13 @@ const PRESETS = {
 $('presets').innerHTML = Object.keys(PRESETS).map(k => `<button data-p="${k}" aria-pressed="${k === imgName}">${k}</button>`).join('');
 $('presets').addEventListener('click', e => {
   const k = e.target.dataset && e.target.dataset.p; if (!k) return;
-  img = makeImg(PRESETS[k]); imgName = k; markPreset(); assignColors();
+  img = makeImg(PRESETS[k]); imgName = k; markPreset(); resetCrop(); recolor();
 });
 function markPreset() { for (const b of $('presets').children) b.setAttribute('aria-pressed', b.dataset.p === imgName); }
 $('file').addEventListener('change', e => {
   const f = e.target.files[0]; if (!f) return;
   const im = new Image();
-  im.onload = () => { img = im; imgName = ''; markPreset(); assignColors(); URL.revokeObjectURL(im.src); };
+  im.onload = () => { img = im; imgName = ''; markPreset(); resetCrop(); recolor(); };
   im.src = URL.createObjectURL(f);
 });
 
@@ -1454,7 +1532,7 @@ async function useSize(k) {
     bake = await loadBake(k);
     $('badge').style.display = 'none';
     pos = dir > 0 ? 0 : bake.F - 1;
-    assignColors();
+    recolor();
   } catch (err) { $('badge').textContent = 'Could not load bake: ' + err.message; }
 }
 $('play').addEventListener('click', play);
@@ -1463,6 +1541,27 @@ $('dirR').addEventListener('click', () => setDir(-1));
 $('scrub').addEventListener('input', e => { if (!bake) return; playing = false; setPlayLabel(); pos = e.target.value / 1000 * (bake.F - 1); });
 document.addEventListener('keydown', e => { if (e.code === 'Space' && e.target.tagName !== 'INPUT') { e.preventDefault(); play(); } });
 
+document.getElementById('fitModes').addEventListener('click', e => { const m = e.target.dataset && e.target.dataset.m; if (m) setFitMode(m); });
+document.getElementById('zoom').addEventListener('input', e => { fit.zoom = +e.target.value; recolor(); });
+document.getElementById('cropReset').addEventListener('click', () => { resetCrop(); recolor(); });
+document.getElementById('stretchAmt').addEventListener('input', e => { fit.stretch = e.target.value / 100; document.getElementById('stretchVal').textContent = e.target.value + '%'; recolor(); });
+document.getElementById('barColor').addEventListener('input', e => { fit.bar = e.target.value; recolor(); });
+{ // drag the crop frame (mouse, touch, pen)
+  let drag = null;
+  cropView.addEventListener('pointerdown', e => { if (!cropView._map) return; cropView.setPointerCapture(e.pointerId); drag = { x: e.clientX, y: e.clientY, cx: fit.cx, cy: fit.cy }; cropView.style.cursor = 'grabbing'; });
+  cropView.addEventListener('pointermove', e => {
+    if (!drag || !img) return;
+    const r = cropView.getBoundingClientRect(), scale = cropView.width / r.width, k = cropView._map.k;
+    // keep the stored centre inside the reachable range so the frame doesn't stick at edges
+    const ar = bake.s.cols / bake.s.rows, [bw, bh] = baseCrop(img.width, img.height, ar), hw = bw / fit.zoom / 2 / img.width, hh = bh / fit.zoom / 2 / img.height;
+    fit.cx = Math.max(hw, Math.min(1 - hw, drag.cx + (e.clientX - drag.x) * scale / k / img.width));
+    fit.cy = Math.max(hh, Math.min(1 - hh, drag.cy + (e.clientY - drag.y) * scale / k / img.height));
+    recolor();
+  });
+  const end = () => { drag = null; cropView.style.cursor = 'grab'; };
+  cropView.addEventListener('pointerup', end); cropView.addEventListener('pointercancel', end);
+  cropView.addEventListener('wheel', e => { if (fit.mode !== 'custom') return; e.preventDefault(); fit.zoom = Math.max(1, Math.min(6, fit.zoom * (e.deltaY < 0 ? 1.08 : 1 / 1.08))); document.getElementById('zoom').value = fit.zoom; recolor(); }, { passive: false });
+}
 img = makeImg(PRESETS.Sunset);
 useSize(SIZES[SIZES.length-1]);
 requestAnimationFrame(frame);
